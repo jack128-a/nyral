@@ -242,11 +242,48 @@ class ModelEditActivity : Activity() {
     /** 连通性测试结果: canSave=true 表示可保存(通过或放行), message 为提示/警告 */
     private class TestResult(val canSave: Boolean, val message: String)
 
+    /** 判断是否为局域网或本机地址（本地模型服务，如电脑上跑的 LocModel） */
+    private fun isLocalAddress(base: String): Boolean {
+        val authority = base
+            .substringAfter("://", base)
+            .substringBefore("/")
+            .substringBefore("?")
+            .substringBefore("#")
+
+        // IPv6 字面量 [::1]:8686 先取括号内
+        val host = if (authority.startsWith("[")) {
+            authority.substringAfter("[").substringBefore("]").lowercase()
+        } else {
+            authority.substringBefore(":").lowercase()
+        }
+
+        if (
+            host == "localhost" ||
+            host == "::1" ||
+            host.startsWith("127.") ||
+            host.startsWith("192.168.") ||
+            host.startsWith("10.")
+        ) {
+            return true
+        }
+
+        if (host.startsWith("172.")) {
+            val secondPart = host.split(".").getOrNull(1)?.toIntOrNull()
+            if (secondPart != null && secondPart in 16..31) {
+                return true
+            }
+        }
+
+        return false
+    }
+
     /** 保存前连通性测试: 向 {base}/chat/completions 发最小请求.
      *  配置错误(401/403/404/400) -> canSave=false 阻止保存;
      *  余额不足(402/insufficient/balance) -> canSave=true 放行但提示;
-     *  网络异常/超时 -> canSave=true 放行但提示无法验证. */
+     *  本地地址测试失败 -> canSave=true 放行但提示(本地模型可能没启动/在加载, 不阻止保存);
+     *  公网地址网络异常/超时 -> canSave=true 放行但提示无法验证. */
     private fun testConnectivity(base: String, key: String, model: String): TestResult {
+        val localAddress = isLocalAddress(base)
         val body = JSONObject().apply {
             put("model", model)
             put("messages", JSONArray().put(JSONObject().apply {
@@ -259,11 +296,16 @@ class ModelEditActivity : Activity() {
         val result = ApiClient.postJson(
             "$base/chat/completions", body.toString(),
             headers = authHeaders(key),
-            connectMs = 10_000, readMs = 20_000,
+            connectMs = 10_000,
+            // 本地模型冷启动/思考慢, 读超时放宽到 60 秒
+            readMs = if (localAddress) 60_000 else 20_000,
         )
         return when {
             result.isSuccess -> TestResult(true, "")
             else -> {
+                if (localAddress) {
+                    return TestResult(true, "本地模型未验证通过，已保存，请确认电脑端模型在运行")
+                }
                 val e = result.exceptionOrNull()
                 val h = e as? ApiClient.HttpError
                 val lower = (h?.body ?: "").lowercase()
@@ -589,7 +631,7 @@ class ModelEditActivity : Activity() {
             val models = fetchModelsFromNetwork(base, key)
             uiScope.launch {
                 when {
-                    models == null -> Toast.makeText(this@ModelEditActivity, getString(R.string.toast_fetch_fail), Toast.LENGTH_SHORT).show()
+                    models == null -> Toast.makeText(this@ModelEditActivity, "该服务没有模型列表接口，可在模型名框手动输入模型名（如 9b），点＋添加后直接保存。", Toast.LENGTH_LONG).show()
                     models.isEmpty() -> Toast.makeText(this@ModelEditActivity, getString(R.string.toast_empty_models), Toast.LENGTH_SHORT).show()
                     else -> showModelPicker(models)
                 }
