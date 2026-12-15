@@ -243,6 +243,7 @@ class ModelEditActivity : Activity() {
     private class TestResult(val canSave: Boolean, val message: String)
 
     /** 判断是否为局域网或本机地址（本地模型服务，如电脑上跑的 LocModel） */
+    @Suppress("MagicNumber") // 172.16.0.0/12 私有网段的固定边界
     private fun isLocalAddress(base: String): Boolean {
         val authority = base
             .substringAfter("://", base)
@@ -257,24 +258,11 @@ class ModelEditActivity : Activity() {
             authority.substringBefore(":").lowercase()
         }
 
-        if (
-            host == "localhost" ||
-            host == "::1" ||
-            host.startsWith("127.") ||
-            host.startsWith("192.168.") ||
-            host.startsWith("10.")
-        ) {
-            return true
-        }
-
-        if (host.startsWith("172.")) {
-            val secondPart = host.split(".").getOrNull(1)?.toIntOrNull()
-            if (secondPart != null && secondPart in 16..31) {
-                return true
-            }
-        }
-
-        return false
+        val loopback = host == "localhost" || host == "::1" || host.startsWith("127.")
+        val privateLan = host.startsWith("192.168.") || host.startsWith("10.")
+        val secondPart = host.split(".").getOrNull(1)?.toIntOrNull()
+        val private172 = host.startsWith("172.") && secondPart != null && secondPart in 16..31
+        return loopback || privateLan || private172
     }
 
     /** 保存前连通性测试: 向 {base}/chat/completions 发最小请求.
@@ -631,7 +619,11 @@ class ModelEditActivity : Activity() {
             val models = fetchModelsFromNetwork(base, key)
             uiScope.launch {
                 when {
-                    models == null -> Toast.makeText(this@ModelEditActivity, "该服务没有模型列表接口，可在模型名框手动输入模型名（如 9b），点＋添加后直接保存。", Toast.LENGTH_LONG).show()
+                    models == null -> Toast.makeText(
+                        this@ModelEditActivity,
+                        "该服务没有模型列表接口，可在模型名框手动输入模型名（如 9b），点＋添加后直接保存。",
+                        Toast.LENGTH_LONG,
+                    ).show()
                     models.isEmpty() -> Toast.makeText(this@ModelEditActivity, getString(R.string.toast_empty_models), Toast.LENGTH_SHORT).show()
                     else -> showModelPicker(models)
                 }
